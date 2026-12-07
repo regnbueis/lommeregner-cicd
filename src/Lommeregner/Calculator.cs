@@ -7,6 +7,7 @@
 /// Klassen indeholder KUN regnelogik og ingen Console-kald (input/output). 
 /// Det gør den let at unit-teste: en test kan kalde metoderne direkte 
 /// og sammenligne resultatet med den forventede værdi. 
+/// jeg tilføjer bare lige en ny remark, så der er noget at pushe
 /// </remarks> 
 public class Calculator
 {

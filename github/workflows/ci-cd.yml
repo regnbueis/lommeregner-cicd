@@ -1,0 +1,96 @@
+# ================================================================== 
+# CI/CD-pipeline for Lommeregner (GitHub Actions) 
+#
+ # CI (Continuous Integration): 
+ # Bygger koden og kører alle unit tests ved hver ændring. 
+ # CD (Continuous Delivery): 
+ # Bygger et Docker-image, røgtester det og udgiver det til 
+ # GitHub Container Registry (ghcr.io) - men kun fra main-branchen. 
+ # ================================================================== 
+ name: CI/CD 
+ # ---------- Hvornår skal pipelinen køre? ---------- 
+ on: 
+ push: 
+ branches: [ main ] # ved push/merge til main 
+ pull_request: 
+ branches: [ main ] # ved pull requests mod main 
+ workflow_dispatch: # manuel start via knappen "Run workflow" 
+ # Variabler der er tilgængelige i alle jobs 
+ env:
+ DOTNET_VERSION: '10.0.x' 
+ jobs: 
+ # ================================================================ 
+ # JOB 1: Byg og test (CI) 
+ # ================================================================ 
+ build-and-test: '
+ name: Byg og test 
+ runs-on: ubuntu-latest 
+ # GitHub stiller en frisk Linux-maskine til rådighed steps: 
+ # Henter repositoryets kode ned på runneren 
+ - name: Hent koden (checkout)
+ uses: actions/checkout@v6 # Installerer den ønskede .NET SDK 
+ - name: Installer .NET SDK 
+ uses: actions/setup-dotnet@v5 
+ with: 
+ dotnet-version: ${{ env.DOTNET_VERSION }} 
+ # Henter NuGet-pakker (fx xUnit) 
+ - name: Gendan NuGet-pakker 
+ run: dotnet restore 
+ # Compiler hele løsningen i Release-konfiguration 
+ - name: Byg run: dotnet build --configuration Release --no-restore 
+ # Kører alle tests. Fejler blot én test, stopper pipelinen her 
+ # (exit-kode forskellig fra 0), og Docker-jobbet køres ikke. 
+ - name: Kør unit tests 
+ run: dotnet test --configuration Release --no-build --logger trx --results-directory TestResults 
+ # Gemmer testrapporten som "artifact" - også hvis testene fejlede 
+ - name: Gem testresultater 
+ if: always() 
+ uses: actions/upload-artifact@v6 
+ with: 
+ name: testresultater 
+ path: TestResults 
+ # ================================================================ 
+ # JOB 2: Byg, røgtest og udgiv Docker-image (CD) 
+ # ================================================================ 
+ docker: name: Byg og udgiv Docker-image 
+ needs: build-and-test 
+ # starter KUN hvis job 1 lykkedes 
+ runs-on: ubuntu-latest 
+ # GITHUB_TOKEN skal have lov til at skrive pakker (images) til ghcr.io 
+ permissions: 
+ contents: read 
+ packages: write
+ steps: 
+ - name: Hent koden (checkout) 
+ uses: actions/checkout@v6 
+ # Image-navne skal være med små bogstaver. ${VAR,,} er bash-syntaks 
+ # for "lav om til små bogstaver". Fx: ghcr.io/brugernavn/lommeregner-cicd 
+ - name: Bestem image-navn 
+ run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV" 
+ # Bygger imaget med to tags: commit-SHA (entydig) og latest (nyeste) 
+ - name: Byg Docker-image 
+ run: docker build -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" . 
+ # Røgtest (smoke test): starter containeren og tjekker at 2 + 3 giver 5 
+ - name: Røgtest af image 
+ run: | 
+ RESULT=$(docker run --rm "$IMAGE:${{ github.sha }}" 2 + 3) 
+ echo "Resultat fra containeren: $RESULT" 
+ if [ "$RESULT" != "5" ]; then 
+ echo "Røgtest fejlede: forventede 5" 
+ exit 1 
+ fi 
+ # Log ind på GitHub Container Registry med det automatiske GITHUB_TOKEN. 
+ # Springes over ved pull requests - vi udgiver kun fra main. 
+ - name: Log ind på ghcr.io
+ if: github.event_name != 'pull_request' 
+ uses: docker/login-action@v4 
+ with: 
+ registry: ghcr.io 
+ username: ${{ github.actor }} 
+ password: ${{ secrets.GITHUB_TOKEN }} 
+ # Skubber begge tags til registryet - nu er imaget klar til deployment 
+ - name: Push image til ghcr.io 
+ if: github.event_name != 'pull_request' 
+ run: | 
+ docker push "$IMAGE:${{ github.sha }}" 
+ docker push "$IMAGE:latest"
